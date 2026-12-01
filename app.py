@@ -69,7 +69,7 @@ def pw_ok(p,row):
     try:return hmac.compare_digest(hashlib.pbkdf2_hmac('sha256',p.encode(),bytes.fromhex(row['salt']),int(row['iterations'])).hex(),row['password_hash'])
     except Exception:return False
 def logout():
-    for k in ['auth','role','username','display_name']:st.session_state.pop(k,None)
+    for k in ['auth','role','username','display_name','submission_complete','submission_key','last_saved_record_id']:st.session_state.pop(k,None)
     st.rerun()
 def mins(a,b):
     if a is None or b is None or b<a:return None
@@ -178,9 +178,38 @@ if st.session_state.role=='ADMIN':
             except Exception as e:st.error(f'No fue posible actualizar: {e}')
     st.stop()
 
+client=db()
+
+# Pantalla de confirmación posterior al guardado. Evita que el usuario vuelva
+# a ver el botón de envío y lo presione repetidamente para el mismo registro.
+if st.session_state.get('submission_complete'):
+    st.markdown('## Registro cargado correctamente')
+    st.success('La información de la actividad y sus evidencias se guardaron correctamente en la plataforma.')
+    st.markdown('### ¿Qué desea realizar ahora?')
+    st.write('Puede iniciar el diligenciamiento de una nueva actividad o finalizar su sesión de trabajo.')
+    success_cols=st.columns(2)
+    with success_cols[0]:
+        if st.button('Registrar otra actividad',type='primary',use_container_width=True):
+            auth_values={k:st.session_state.get(k) for k in ('auth','role','username','display_name')}
+            st.session_state.clear()
+            st.session_state.update(auth_values)
+            st.session_state['submission_complete']=False
+            st.session_state['submission_key']=str(uuid.uuid4())
+            st.rerun()
+    with success_cols[1]:
+        if st.button('Finalizar sesión',use_container_width=True):
+            logout()
+    if st.session_state.get('last_saved_record_id'):
+        st.caption(f"Referencia del registro: {st.session_state['last_saved_record_id']}")
+    st.stop()
+
+# Una llave por cada diligenciamiento. La restricción UNIQUE en Supabase
+# impide que un doble envío o reintento cree dos registros iguales.
+if not st.session_state.get('submission_key'):
+    st.session_state['submission_key']=str(uuid.uuid4())
+
 st.caption(f"Usuario: {st.session_state.display_name}")
 if st.button('Cerrar sesión',key='logout_user'):logout()
-client=db()
 st.markdown('## Nuevo registro')
 st.write('Complete la identificación y seleccione el tipo de actividad para desplegar la ruta correspondiente.')
 
@@ -345,7 +374,8 @@ if submit:
             'tipo_actividad':actividad,
             'usuario':st.session_state.username,
             'usuario_nombre':st.session_state.display_name,
-            'payload':payload
+            'payload':payload,
+            'idempotency_key':st.session_state['submission_key']
         }
         uploaded_paths=[]
         try:
@@ -378,9 +408,28 @@ if submit:
                 payload['evidencias_imagenes']=evidencia_meta
                 record['payload']=payload
 
-            client.table('visitas_registros').insert(record).execute()
-            st.success('Registro guardado correctamente.' + (f' Se adjuntaron {len(uploaded_paths)} imagen(es) de evidencia.' if uploaded_paths else ''))
-            st.rerun()
+            try:
+                client.table('visitas_registros').insert(record).execute()
+                saved_now=True
+            except Exception as insert_error:
+                # Si el primer envío sí llegó a Supabase pero la respuesta se perdió,
+                # el reintento chocará con UNIQUE. Consultamos la llave y lo tratamos
+                # como el mismo registro ya guardado, no como un registro nuevo.
+                existing=client.table('visitas_registros').select('id').eq('idempotency_key',st.session_state['submission_key']).limit(1).execute().data or []
+                if existing:
+                    saved_now=True
+                    if uploaded_paths:
+                        try: client.storage.from_(BUCKET).remove(uploaded_paths)
+                        except Exception: pass
+                    uploaded_paths=[]
+                else:
+                    raise insert_error
+
+            if saved_now:
+                saved=client.table('visitas_registros').select('id').eq('idempotency_key',st.session_state['submission_key']).limit(1).execute().data or []
+                st.session_state['last_saved_record_id']=saved[0]['id'] if saved else ''
+                st.session_state['submission_complete']=True
+                st.rerun()
         except Exception as e:
             # Si falla el insert, intenta retirar las imágenes ya cargadas para no dejar archivos huérfanos.
             if uploaded_paths:
@@ -391,6 +440,6 @@ if submit:
             st.error('No fue posible guardar el registro. Este es el detalle que devuelve Supabase:')
             st.code(f'{type(e).__name__}: {e}')
             if 'bucket' in str(e).lower() or 'storage' in str(e).lower():
-                st.info('Verifica que exista el bucket privado "visitas-ips" en Supabase Storage.')
+                st.info('Verifica que exista el bucket privado \"visitas-ips\" en Supabase Storage.')
             elif 'visitas_registros' in str(e).lower() or 'column' in str(e).lower() or 'permission' in str(e).lower() or 'row-level' in str(e).lower():
                 st.info('El detalle apunta a la tabla, sus columnas o sus permisos. Comparte el mensaje técnico sin mostrar claves ni contraseñas para corregirlo.')
