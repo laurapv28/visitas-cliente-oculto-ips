@@ -86,6 +86,7 @@ st.markdown("""<style>
 .rias-title{font-size:22px;font-weight:800;color:#102B50;line-height:1.25}.rias-sub{color:#61728A;font-size:13px;margin-top:5px}
 .rias-pill{margin-left:auto;background:#EAF3FF;color:#1D73D8;border-radius:30px;padding:8px 13px;font-size:12px;font-weight:750}
 .component-label{background:#EAF3FF;color:#143D70;border-left:5px solid #1D73D8;border-radius:10px;padding:14px 18px;margin:24px 0 14px;font-weight:800;font-size:18px}
+.calculated-value{background:#F0F3F7;border:1px solid #DCE4EE;border-radius:8px;padding:11px 12px;min-height:43px;color:#173B65;font-weight:700}
 [data-testid="stForm"]{background:transparent;border:0;padding:0}div.stButton>button[kind="primary"]{background:#1D73D8;border-color:#1D73D8;border-radius:10px;font-weight:700}
 [data-testid="stMetric"]{background:#fff;border:1px solid #E2EAF3;padding:15px;border-radius:14px}
 </style>""",unsafe_allow_html=True)
@@ -195,7 +196,7 @@ actividad=st.radio('Tipo de actividad',['Cliente Oculto','Visita'],horizontal=Tr
 
 payload={}
 errors=[]
-with st.form('activity_form',clear_on_submit=True):
+with st.container():
     if actividad=='Cliente Oculto':
         st.markdown('<div class="component-label">B. Ruta Cliente Oculto</div>',unsafe_allow_html=True)
         st.caption('Campos 11 a 15 · Esta ruta muestra únicamente las preguntas de Cliente Oculto.')
@@ -213,7 +214,7 @@ with st.form('activity_form',clear_on_submit=True):
         }
     else:
         st.markdown('<div class="component-label">C. Ruta Visita · Oportunidad de atención y acceso / Tiempo de espera</div>',unsafe_allow_html=True)
-        st.caption('Campos 16 a 30 · Los tiempos se calculan automáticamente en minutos. Las horas se diligencian en formato de 24 horas.')
+        st.caption('Campos 16 a 30 · Los minutos se actualizan inmediatamente al cambiar las horas. Formato de 24 horas; el resultado es automático y no editable.')
         tipo_ips=ips['tipo_ips'] if ips else ''
         max_tiempos=4 if tipo_ips=='IPS exclusiva' else 5
         if not tipo_ips:
@@ -229,12 +230,13 @@ with st.form('activity_form',clear_on_submit=True):
                 atencion=st.time_input(f'{17+(n-1)*3}. Hora de atención del afiliado {n}',value=None,key=f'lc{17+(n-1)*3}_atencion',step=60)
             espera=mins(llegada,atencion) if llegada is not None and atencion is not None and atencion>=llegada else None
             with c:
-                st.text_input(f'{18+(n-1)*3}. Tiempo transcurrido del afiliado {n} en minutos - espera',value='' if espera is None else str(espera),disabled=True,key=f'lc{18+(n-1)*3}_espera')
+                st.markdown(f"**{18+(n-1)*3}. Tiempo transcurrido del afiliado {n} en minutos - espera**")
+                st.markdown(f"<div class='calculated-value'>{'—' if espera is None else str(espera)+' min'}</div>",unsafe_allow_html=True)
             wait_values[n]={'hora_llegada':llegada.strftime('%H:%M') if llegada else None,'hora_atencion':atencion.strftime('%H:%M') if atencion else None,'espera_minutos':espera}
             waits.append((n,llegada,atencion,espera))
 
         st.markdown('<div class="component-label">D. Ruta Visita · Oportunidad de atención y acceso / Duración de consulta</div>',unsafe_allow_html=True)
-        st.caption('Campos 31 a 45 · IPS exclusiva: afiliados 1 a 4. IPS primaria: afiliados 1 a 5.')
+        st.caption('Campos 31 a 45 · La duración se actualiza inmediatamente al cambiar las horas. IPS exclusiva: afiliados 1 a 4. IPS primaria: afiliados 1 a 5.')
         consults=[]
         consult_values={}
         for n in range(1,max_tiempos+1):
@@ -246,15 +248,16 @@ with st.form('activity_form',clear_on_submit=True):
                 fin=st.time_input(f'{32+(n-1)*3}. Hora de finalización de la atención del afiliado {n}',value=None,key=f'lc{32+(n-1)*3}_fin',step=60)
             duracion=mins(inicio,fin) if inicio is not None and fin is not None and fin>=inicio else None
             with c:
-                st.text_input(f'{33+(n-1)*3}. Tiempo transcurrido del afiliado {n} en minutos - consulta',value='' if duracion is None else str(duracion),disabled=True,key=f'lc{33+(n-1)*3}_consulta')
+                st.markdown(f"**{33+(n-1)*3}. Tiempo transcurrido del afiliado {n} en minutos - consulta**")
+                st.markdown(f"<div class='calculated-value'>{'—' if duracion is None else str(duracion)+' min'}</div>",unsafe_allow_html=True)
             consult_values[n]={'hora_inicio':inicio.strftime('%H:%M') if inicio else None,'hora_fin':fin.strftime('%H:%M') if fin else None,'consulta_minutos':duracion}
             consults.append((n,inicio,fin,duracion))
 
         st.markdown('<div class="component-label">E. Ruta Visita · Cita no programada</div>',unsafe_allow_html=True)
-        st.caption('Campos 46 a 50 · Se diligencian cinco afiliados tanto para IPS exclusiva como para IPS primaria.')
+        st.caption('Campos 46 a 50 · Para cada afiliado, registra qué ocurrió cuando se solicitó una cita no programada. Selecciona la respuesta observada durante la visita.')
         appointments=[]
         for n in range(1,6):
-            act=st.selectbox(f'{45+n}. Actuación frente a cita no programada - afiliado {n}',CITAS,key=f'lc{45+n}_cita')
+            act=st.selectbox(f'{45+n}. ¿Qué ocurrió al solicitar una cita no programada para el afiliado {n}?', ['Seleccione...']+CITAS,key=f'lc{45+n}_cita')
             appointments.append({'campo':45+n,'afiliado':n,'actuacion':act})
 
         obs_visita=st.text_area('51. Observaciones, hallazgos y evidencias del bloque de Oportunidad de atención y acceso')
@@ -272,7 +275,7 @@ with st.form('activity_form',clear_on_submit=True):
             '51_observaciones_hallazgos_evidencias':obs_visita.strip()
         }
 
-    submit=st.form_submit_button('Guardar registro',type='primary',use_container_width=True)
+    submit=st.button('Guardar registro',type='primary',use_container_width=True)
 
 if submit:
     if not codigo_ips.strip():
@@ -294,6 +297,9 @@ if submit:
                     errors.append(f'Afiliado {n}: registra tanto la hora de llegada como la hora de atención.')
                 elif llegada is not None and atencion is not None and atencion<llegada:
                     errors.append(f'Afiliado {n}: la hora de atención debe ser igual o posterior a la hora de llegada.')
+            for ap in appointments:
+                if ap['actuacion']=='Seleccione...':
+                    errors.append(f"Campo {ap['campo']}: selecciona la actuación frente a la cita no programada del afiliado {ap['afiliado']}.")
             for n,inicio,fin,duracion in consults:
                 if (inicio is None) != (fin is None):
                     errors.append(f'Afiliado {n}: registra tanto la hora de inicio como la hora de finalización de la consulta.')
