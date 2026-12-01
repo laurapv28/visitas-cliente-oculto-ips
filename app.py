@@ -1,4 +1,4 @@
-import os, io, re, hmac, hashlib, unicodedata
+import os, io, re, hmac, hashlib, unicodedata, uuid
 from pathlib import Path
 from datetime import date
 import pandas as pd
@@ -8,6 +8,7 @@ from supabase import create_client
 APP_DIR=Path(__file__).resolve().parent
 APP_TITLE="Visitas y Cliente Oculto – IPS Primarias"
 BUCKET="visitas-ips"
+MAX_IMAGE_BYTES=10*1024*1024  # 10 MB por imagen
 MATRIX_PATH="catalogos/matriz_ips.xlsx"
 SERVICIOS=["MEDICINA GENERAL","ODONTOLOGIA","PSICOLOGIA","PEDIATRIA","GASTROENTEROLOGIA","CIRUGIA GENERAL","MEDICINA INTERNA","NEUROCIRUGIA","ORTOPEDIA","GINECOLOGIA","NEUROLOGIA","UROLOGIA","PSIQUIATRIA","NUTRICION","CARDIOLOGIA","NEFROLOGIA","CIRUGIA VASCULAR PERIFERICA","ENDOCRINOLOGIA","CIRUGIA MAXILOFACIAL","MEDICINA FAMILIAR","OTORRINOLARINGOLOGIA","DERMATOLOGIA","NEUMOLOGIA","OBSTETRICIA","ORTOPEDIA PEDIATRICA","ENDODONCIA","UROLOGIA PEDIATRICA","PLANIFICACION FAMILIAR"]
 CITAS=["Le dice al afiliado que no hay citas para ese día","Le solicita al afiliado que espere en sala","La IPS no presta este servicio","Le asigna cita al afiliado en rango de 1 hora","Asignación de cita en rango de 1 a 2 horas","Asignación de cita en rango de 2 a 3 horas","Asignación de cita en rango de 3 a 4 horas","Asignación de cita en rango de 4 a 5 horas o más","No hay usuarios para la auditoría"]
@@ -132,8 +133,22 @@ if st.session_state.role=='ADMIN':
             d=pd.DataFrame(records);a,b,c=st.columns(3)
             a.metric('Registros',len(records));b.metric('Cliente Oculto',int((d.tipo_actividad=='Cliente Oculto').sum()) if not d.empty else 0);c.metric('Visitas',int((d.tipo_actividad=='Visita').sum()) if not d.empty else 0)
             if not d.empty:
+                d['evidencias_imagenes']=d['payload'].apply(lambda p:len((p or {}).get('evidencias_imagenes',[])) if isinstance(p,dict) else 0)
                 st.dataframe(d.drop(columns=['payload'],errors='ignore'),use_container_width=True,hide_index=True)
                 st.download_button('Descargar consolidado CSV',d.drop(columns=['payload'],errors='ignore').to_csv(index=False).encode('utf-8-sig'),'consolidado_visitas_ips.csv','text/csv')
+                for rec in records:
+                    imgs=(rec.get('payload') or {}).get('evidencias_imagenes',[])
+                    if imgs:
+                        label=f"Registro {rec.get('id','')} · {rec.get('codigo_ips','')} · {len(imgs)} evidencia(s)"
+                        with st.expander(label):
+                            for item in imgs:
+                                try:
+                                    signed=client.storage.from_(BUCKET).create_signed_url(item['ruta_storage'],3600)
+                                    signed_url=signed.get('signedURL') or signed.get('signedUrl')
+                                    if signed_url: st.link_button(f"Ver {item.get('nombre_archivo','imagen')}",signed_url)
+                                    else: st.caption(item.get('nombre_archivo','Imagen')+' (no se pudo generar enlace temporal)')
+                                except Exception as e:
+                                    st.warning(f"No se pudo abrir {item.get('nombre_archivo','la imagen')}: {e}")
             else:st.info('Aún no hay registros.')
         except Exception:st.error('No fue posible consultar los registros. Ejecuta el SQL de instalación.')
     with t2:
@@ -261,6 +276,14 @@ with st.container():
             appointments.append({'campo':45+n,'afiliado':n,'actuacion':act})
 
         obs_visita=st.text_area('51. Observaciones, hallazgos y evidencias del bloque de Oportunidad de atención y acceso')
+        st.markdown('**Adjuntar imágenes de evidencia**')
+        st.caption('Puedes cargar varias fotografías en JPG, JPEG, PNG o WEBP. Máximo 10 MB por imagen. Las evidencias quedarán asociadas al registro y almacenadas de forma privada.')
+        evidencias_subidas=st.file_uploader(
+            'Selecciona fotografías o imágenes de soporte',
+            type=['jpg','jpeg','png','webp'],
+            accept_multiple_files=True,
+            key='evidencias_visita'
+        )
         payload={
             'tipo_ips_enrutamiento':tipo_ips,
             'tiempo_espera_afiliados':[
@@ -324,10 +347,50 @@ if submit:
             'usuario_nombre':st.session_state.display_name,
             'payload':payload
         }
+        uploaded_paths=[]
         try:
+            # Primero se cargan las imágenes al bucket privado y se guarda su referencia
+            # dentro del JSONB payload del registro.
+            if actividad=='Visita' and evidencias_subidas:
+                evidencia_meta=[]
+                for image_file in evidencias_subidas:
+                    image_bytes=image_file.getvalue()
+                    if len(image_bytes)>MAX_IMAGE_BYTES:
+                        raise ValueError(f'La imagen "{image_file.name}" supera el máximo de 10 MB.')
+                    mime=image_file.type or 'application/octet-stream'
+                    if mime not in ('image/jpeg','image/png','image/webp'):
+                        raise ValueError(f'El archivo "{image_file.name}" no es una imagen JPG, PNG o WEBP válida.')
+                    ext=Path(image_file.name).suffix.lower() or '.jpg'
+                    safe_name=re.sub(r'[^A-Za-z0-9._-]+','_',Path(image_file.name).name)[:100]
+                    storage_path=f"evidencias/{fecha.isoformat()}/{st.session_state.username}/{uuid.uuid4().hex}_{safe_name}"
+                    client.storage.from_(BUCKET).upload(
+                        storage_path,
+                        image_bytes,
+                        {'content-type':mime,'upsert':'false'}
+                    )
+                    uploaded_paths.append(storage_path)
+                    evidencia_meta.append({
+                        'nombre_archivo':image_file.name,
+                        'ruta_storage':storage_path,
+                        'tipo_mime':mime,
+                        'tamano_bytes':len(image_bytes)
+                    })
+                payload['evidencias_imagenes']=evidencia_meta
+                record['payload']=payload
+
             client.table('visitas_registros').insert(record).execute()
-            st.success('Registro guardado correctamente.')
+            st.success('Registro guardado correctamente.' + (f' Se adjuntaron {len(uploaded_paths)} imagen(es) de evidencia.' if uploaded_paths else ''))
             st.rerun()
         except Exception as e:
-            st.error('No fue posible guardar el registro. Verifica la conexión y la estructura de la base de datos.')
-            st.code(str(e))
+            # Si falla el insert, intenta retirar las imágenes ya cargadas para no dejar archivos huérfanos.
+            if uploaded_paths:
+                try:
+                    client.storage.from_(BUCKET).remove(uploaded_paths)
+                except Exception:
+                    pass
+            st.error('No fue posible guardar el registro. Este es el detalle que devuelve Supabase:')
+            st.code(f'{type(e).__name__}: {e}')
+            if 'bucket' in str(e).lower() or 'storage' in str(e).lower():
+                st.info('Verifica que exista el bucket privado "visitas-ips" en Supabase Storage.')
+            elif 'visitas_registros' in str(e).lower() or 'column' in str(e).lower() or 'permission' in str(e).lower() or 'row-level' in str(e).lower():
+                st.info('El detalle apunta a la tabla, sus columnas o sus permisos. Comparte el mensaje técnico sin mostrar claves ni contraseñas para corregirlo.')
