@@ -71,9 +71,8 @@ def logout():
     for k in ['auth','role','username','display_name']:st.session_state.pop(k,None)
     st.rerun()
 def mins(a,b):
-    if a is None or b is None:return None
-    x=a.hour*60+a.minute;y=b.hour*60+b.minute;d=y-x
-    return d+1440 if d<0 else d
+    if a is None or b is None or b<a:return None
+    return (b.hour*60+b.minute)-(a.hour*60+a.minute)
 
 # Visual identity copied from the RIAS reference app.
 import base64
@@ -165,67 +164,164 @@ if st.session_state.role=='ADMIN':
 
 st.caption(f"Usuario: {st.session_state.display_name}")
 if st.button('Cerrar sesión',key='logout_user'):logout()
-client=db();st.markdown('## Nuevo registro')
+client=db()
+st.markdown('## Nuevo registro')
 st.write('Complete la identificación y seleccione el tipo de actividad para desplegar la ruta correspondiente.')
+
+# BLOQUE A: se conserva deliberadamente igual al archivo original.
+st.markdown('<div class="component-label">A. Identificación y enrutamiento</div>',unsafe_allow_html=True)
+c1,c2=st.columns(2)
+with c1:fecha=st.date_input('Fecha de realización de la actividad',date.today(),format='DD/MM/YYYY')
+with c2:codigo_ips=st.text_input('Código interno de la IPS',placeholder='Ingrese el código de la IPS')
+ips,source=lookup(codigo_ips) if codigo_ips.strip() else (None,'')
+if codigo_ips.strip():
+    if ips:
+        st.success('IPS encontrada en la matriz institucional.')
+        x1,x2,x3=st.columns(3)
+        x1.text_input('Razón social',ips['razon_social'],disabled=True)
+        x2.text_input('Nombre de IPS / sede',ips['nombre_sede'],disabled=True)
+        x3.text_input('Tipo de IPS',ips['tipo_ips'],disabled=True)
+        x4,x5=st.columns(2)
+        x4.text_input('Regional',ips['regional'],disabled=True)
+        x5.text_input('Zonal',ips['zonal'],disabled=True)
+        st.caption(' · '.join(v for v in [ips['municipio'],ips['departamento'],ips['direccion']] if v))
+    else:
+        st.warning('Código no encontrado en la matriz de IPS activas. Verifique o contacte al administrador.')
+servicio=st.selectbox('Especialidad médica o servicio evaluado',['Seleccione...']+SERVICIOS)
+
+# El selector queda fuera del formulario de envío para que el enrutamiento
+# cambie inmediatamente al seleccionar Cliente Oculto o Visita.
+actividad=st.radio('Tipo de actividad',['Cliente Oculto','Visita'],horizontal=True,key='tipo_actividad_ruta')
+
+payload={}
+errors=[]
 with st.form('activity_form',clear_on_submit=True):
-    st.markdown('<div class="component-label">A. Identificación y enrutamiento</div>',unsafe_allow_html=True)
-    c1,c2=st.columns(2)
-    with c1:fecha=st.date_input('Fecha de realización de la actividad',date.today(),format='DD/MM/YYYY')
-    with c2:codigo_ips=st.text_input('Código interno de la IPS',placeholder='Ingrese el código de la IPS')
-    ips,source=lookup(codigo_ips) if codigo_ips.strip() else (None,'')
-    if codigo_ips.strip():
-        if ips:
-            st.success('IPS encontrada en la matriz institucional.')
-            x1,x2,x3=st.columns(3)
-            x1.text_input('Razón social',ips['razon_social'],disabled=True);x2.text_input('Nombre de IPS / sede',ips['nombre_sede'],disabled=True);x3.text_input('Tipo de IPS',ips['tipo_ips'],disabled=True)
-            x4,x5=st.columns(2);x4.text_input('Regional',ips['regional'],disabled=True);x5.text_input('Zonal',ips['zonal'],disabled=True)
-            st.caption(' · '.join(v for v in [ips['municipio'],ips['departamento'],ips['direccion']] if v))
-        else:st.warning('Código no encontrado en la matriz de IPS activas. Verifique o contacte al administrador.')
-    servicio=st.selectbox('Especialidad médica o servicio evaluado',['Seleccione...']+SERVICIOS)
-    actividad=st.radio('Tipo de actividad',['Cliente Oculto','Visita'],horizontal=True)
-    payload={}
     if actividad=='Cliente Oculto':
         st.markdown('<div class="component-label">B. Ruta Cliente Oculto</div>',unsafe_allow_html=True)
-        intentos=st.number_input('Número de intentos realizados en la llamada',1,99,1)
-        asesor=st.text_input('Nombre del asesor o personal que contesta la llamada')
-        oportunidad=st.number_input('Oportunidad en días hábiles para la atención',0,365,0)
-        observaciones=st.text_area('Observaciones generales de Cliente Oculto')
-        notificacion=st.radio('Notificación a IPS ante hallazgo',['SI','NO APLICA'],horizontal=True)
-        payload={'numero_intentos':int(intentos),'nombre_asesor':asesor.strip(),'oportunidad_dias_habiles':int(oportunidad),'observaciones_cliente_oculto':observaciones.strip(),'notificacion_ips':notificacion}
+        st.caption('Campos 11 a 15 · Esta ruta muestra únicamente las preguntas de Cliente Oculto.')
+        intentos=st.number_input('11. Número de intentos realizados en la llamada',min_value=1,max_value=99,value=1,step=1)
+        asesor=st.text_input('12. Nombre del asesor o personal que contesta la llamada')
+        oportunidad=st.number_input('13. Oportunidad en días para la atención (días hábiles)',min_value=0,max_value=365,value=0,step=1)
+        observaciones=st.text_area('14. Observaciones generales de Cliente Oculto')
+        notificacion=st.radio('15. Notificación a IPS ante hallazgo',['SI','NO APLICA'],horizontal=True)
+        payload={
+            '11_numero_intentos_llamada':int(intentos),
+            '12_nombre_asesor_personal':asesor.strip(),
+            '13_oportunidad_atencion_dias_habiles':int(oportunidad),
+            '14_observaciones_cliente_oculto':observaciones.strip(),
+            '15_notificacion_ips_hallazgo':notificacion
+        }
     else:
-        st.markdown('<div class="component-label">C. Ruta Visita · Oportunidad de atención y acceso</div>',unsafe_allow_html=True)
-        st.info('Registre las horas en formato de 24 horas. Los tiempos transcurridos se calculan en minutos.')
-        waits=[];consults=[];appointments=[]
-        max_aff=4 if ips and ips['tipo_ips']=='IPS exclusiva' else 5
-        for n in range(1,max_aff+1):
+        st.markdown('<div class="component-label">C. Ruta Visita · Oportunidad de atención y acceso / Tiempo de espera</div>',unsafe_allow_html=True)
+        st.caption('Campos 16 a 30 · Los tiempos se calculan automáticamente en minutos. Las horas se diligencian en formato de 24 horas.')
+        tipo_ips=ips['tipo_ips'] if ips else ''
+        max_tiempos=4 if tipo_ips=='IPS exclusiva' else 5
+        if not tipo_ips:
+            st.warning('Primero ingrese un código de IPS válido para determinar si corresponde a IPS exclusiva o IPS primaria y habilitar el número correcto de afiliados.')
+        waits=[]
+        wait_values={}
+        for n in range(1,max_tiempos+1):
             st.markdown(f'#### Afiliado {n}')
             a,b,c=st.columns(3)
-            with a:arrival=st.time_input(f'Hora de llegada · afiliado {n}',value=None,key=f'arr{n}',step=60)
-            with b:attend=st.time_input(f'Hora de atención · afiliado {n}',value=None,key=f'att{n}',step=60)
-            wait=mins(arrival,attend)
-            with c:st.text_input(f'Tiempo de espera · afiliado {n} (min)',value='' if wait is None else str(wait),disabled=True,key=f'wait{n}')
-            d,e,f=st.columns(3)
-            with d:start=st.time_input(f'Inicio de consulta · afiliado {n}',value=None,key=f'start{n}',step=60)
-            with e:end=st.time_input(f'Finalización de consulta · afiliado {n}',value=None,key=f'end{n}',step=60)
-            consult=mins(start,end)
-            with f:st.text_input(f'Duración de consulta · afiliado {n} (min)',value='' if consult is None else str(consult),disabled=True,key=f'consult{n}')
-            waits.append({'afiliado':n,'hora_llegada':arrival.strftime('%H:%M') if arrival else None,'hora_atencion':attend.strftime('%H:%M') if attend else None,'espera_minutos':wait})
-            consults.append({'afiliado':n,'hora_inicio':start.strftime('%H:%M') if start else None,'hora_fin':end.strftime('%H:%M') if end else None,'consulta_minutos':consult})
-            appointments.append({'afiliado':n,'actuacion':None})
-        st.markdown('#### Actuación frente a cita no programada')
-        for idx in range(max_aff):appointments[idx]['actuacion']=st.selectbox(f'Actuación · afiliado {idx+1}',CITAS,key=f'cita{idx+1}')
-        obs=st.text_area('Observaciones, hallazgos y evidencias del bloque de Oportunidad de atención y acceso')
-        payload={'tiempos_espera':waits,'duracion_consulta':consults,'cita_no_programada':appointments,'observaciones_visita':obs.strip()}
+            with a:
+                llegada=st.time_input(f'{16+(n-1)*3}. Hora de llegada del afiliado {n}',value=None,key=f'lc{16+(n-1)*3}_llegada',step=60)
+            with b:
+                atencion=st.time_input(f'{17+(n-1)*3}. Hora de atención del afiliado {n}',value=None,key=f'lc{17+(n-1)*3}_atencion',step=60)
+            espera=mins(llegada,atencion) if llegada is not None and atencion is not None and atencion>=llegada else None
+            with c:
+                st.text_input(f'{18+(n-1)*3}. Tiempo transcurrido del afiliado {n} en minutos - espera',value='' if espera is None else str(espera),disabled=True,key=f'lc{18+(n-1)*3}_espera')
+            wait_values[n]={'hora_llegada':llegada.strftime('%H:%M') if llegada else None,'hora_atencion':atencion.strftime('%H:%M') if atencion else None,'espera_minutos':espera}
+            waits.append((n,llegada,atencion,espera))
+
+        st.markdown('<div class="component-label">D. Ruta Visita · Oportunidad de atención y acceso / Duración de consulta</div>',unsafe_allow_html=True)
+        st.caption('Campos 31 a 45 · IPS exclusiva: afiliados 1 a 4. IPS primaria: afiliados 1 a 5.')
+        consults=[]
+        consult_values={}
+        for n in range(1,max_tiempos+1):
+            st.markdown(f'#### Afiliado {n}')
+            a,b,c=st.columns(3)
+            with a:
+                inicio=st.time_input(f'{31+(n-1)*3}. Hora de inicio de atención del afiliado {n}',value=None,key=f'lc{31+(n-1)*3}_inicio',step=60)
+            with b:
+                fin=st.time_input(f'{32+(n-1)*3}. Hora de finalización de la atención del afiliado {n}',value=None,key=f'lc{32+(n-1)*3}_fin',step=60)
+            duracion=mins(inicio,fin) if inicio is not None and fin is not None and fin>=inicio else None
+            with c:
+                st.text_input(f'{33+(n-1)*3}. Tiempo transcurrido del afiliado {n} en minutos - consulta',value='' if duracion is None else str(duracion),disabled=True,key=f'lc{33+(n-1)*3}_consulta')
+            consult_values[n]={'hora_inicio':inicio.strftime('%H:%M') if inicio else None,'hora_fin':fin.strftime('%H:%M') if fin else None,'consulta_minutos':duracion}
+            consults.append((n,inicio,fin,duracion))
+
+        st.markdown('<div class="component-label">E. Ruta Visita · Cita no programada</div>',unsafe_allow_html=True)
+        st.caption('Campos 46 a 50 · Se diligencian cinco afiliados tanto para IPS exclusiva como para IPS primaria.')
+        appointments=[]
+        for n in range(1,6):
+            act=st.selectbox(f'{45+n}. Actuación frente a cita no programada - afiliado {n}',CITAS,key=f'lc{45+n}_cita')
+            appointments.append({'campo':45+n,'afiliado':n,'actuacion':act})
+
+        obs_visita=st.text_area('51. Observaciones, hallazgos y evidencias del bloque de Oportunidad de atención y acceso')
+        payload={
+            'tipo_ips_enrutamiento':tipo_ips,
+            'tiempo_espera_afiliados':[
+                {'campo_llegada':16+(n-1)*3,'campo_atencion':17+(n-1)*3,'campo_minutos':18+(n-1)*3,'afiliado':n,**wait_values[n]}
+                for n in range(1,max_tiempos+1)
+            ],
+            'duracion_consulta_afiliados':[
+                {'campo_inicio':31+(n-1)*3,'campo_fin':32+(n-1)*3,'campo_minutos':33+(n-1)*3,'afiliado':n,**consult_values[n]}
+                for n in range(1,max_tiempos+1)
+            ],
+            'cita_no_programada':appointments,
+            '51_observaciones_hallazgos_evidencias':obs_visita.strip()
+        }
+
     submit=st.form_submit_button('Guardar registro',type='primary',use_container_width=True)
+
 if submit:
-    errors=[]
-    if not codigo_ips.strip():errors.append('Ingresa el código interno de la IPS.')
-    if not ips:errors.append('El código debe corresponder a una IPS activa de la matriz.')
-    if servicio=='Seleccione...':errors.append('Selecciona el servicio o especialidad.')
-    if actividad=='Cliente Oculto' and not payload['observaciones_cliente_oculto']:errors.append('Registra las observaciones de Cliente Oculto.')
-    if errors:
-        for msg in errors:st.error(msg)
+    if not codigo_ips.strip():
+        errors.append('Ingresa el código interno de la IPS.')
+    if not ips:
+        errors.append('El código debe corresponder a una IPS activa de la matriz.')
+    if servicio=='Seleccione...':
+        errors.append('Selecciona el servicio o especialidad.')
+
+    if actividad=='Cliente Oculto':
+        if not payload.get('14_observaciones_cliente_oculto'):
+            errors.append('El campo 14. Observaciones generales de Cliente Oculto es obligatorio.')
     else:
-        record={'fecha_actividad':fecha.isoformat(),'codigo_ips':ips['codigo_ips'],'razon_social':ips['razon_social'],'nombre_sede':ips['nombre_sede'],'tipo_ips':ips['tipo_ips'],'regional':ips['regional'],'zonal':ips['zonal'],'servicio':servicio,'tipo_actividad':actividad,'usuario':st.session_state.username,'usuario_nombre':st.session_state.display_name,'payload':payload}
-        try:client.table('visitas_registros').insert(record).execute();st.success('Registro guardado correctamente.');st.rerun()
-        except Exception as e:st.error('No fue posible guardar el registro. Verifica el SQL de instalación.');st.code(str(e))
+        if not ips:
+            errors.append('No se puede determinar el tipo de IPS sin una IPS válida.')
+        else:
+            for n,llegada,atencion,espera in waits:
+                if (llegada is None) != (atencion is None):
+                    errors.append(f'Afiliado {n}: registra tanto la hora de llegada como la hora de atención.')
+                elif llegada is not None and atencion is not None and atencion<llegada:
+                    errors.append(f'Afiliado {n}: la hora de atención debe ser igual o posterior a la hora de llegada.')
+            for n,inicio,fin,duracion in consults:
+                if (inicio is None) != (fin is None):
+                    errors.append(f'Afiliado {n}: registra tanto la hora de inicio como la hora de finalización de la consulta.')
+                elif inicio is not None and fin is not None and fin<inicio:
+                    errors.append(f'Afiliado {n}: la hora de finalización debe ser igual o posterior a la hora de inicio.')
+
+    if errors:
+        for msg in errors:
+            st.error(msg)
+    else:
+        record={
+            'fecha_actividad':fecha.isoformat(),
+            'codigo_ips':ips['codigo_ips'],
+            'razon_social':ips['razon_social'],
+            'nombre_sede':ips['nombre_sede'],
+            'tipo_ips':ips['tipo_ips'],
+            'regional':ips['regional'],
+            'zonal':ips['zonal'],
+            'servicio':servicio,
+            'tipo_actividad':actividad,
+            'usuario':st.session_state.username,
+            'usuario_nombre':st.session_state.display_name,
+            'payload':payload
+        }
+        try:
+            client.table('visitas_registros').insert(record).execute()
+            st.success('Registro guardado correctamente.')
+            st.rerun()
+        except Exception as e:
+            st.error('No fue posible guardar el registro. Verifica la conexión y la estructura de la base de datos.')
+            st.code(str(e))
