@@ -12,7 +12,7 @@ MAX_IMAGE_BYTES=10*1024*1024  # 10 MB por imagen
 MATRIX_PATH="catalogos/matriz_ips.xlsx"
 SERVICIOS=["MEDICINA GENERAL","ODONTOLOGIA","PSICOLOGIA","PEDIATRIA","GASTROENTEROLOGIA","CIRUGIA GENERAL","MEDICINA INTERNA","NEUROCIRUGIA","ORTOPEDIA","GINECOLOGIA","NEUROLOGIA","UROLOGIA","PSIQUIATRIA","NUTRICION","CARDIOLOGIA","NEFROLOGIA","CIRUGIA VASCULAR PERIFERICA","ENDOCRINOLOGIA","CIRUGIA MAXILOFACIAL","MEDICINA FAMILIAR","OTORRINOLARINGOLOGIA","DERMATOLOGIA","NEUMOLOGIA","OBSTETRICIA","ORTOPEDIA PEDIATRICA","ENDODONCIA","UROLOGIA PEDIATRICA","PLANIFICACION FAMILIAR"]
 CITAS=["Le dice al afiliado que no hay citas para ese día","Le solicita al afiliado que espere en sala","La IPS no presta este servicio","Le asigna cita al afiliado en rango de 1 hora","Asignación de cita en rango de 1 a 2 horas","Asignación de cita en rango de 2 a 3 horas","Asignación de cita en rango de 3 a 4 horas","Asignación de cita en rango de 4 a 5 horas o más","No hay usuarios para la auditoría"]
-st.set_page_config(page_title=APP_TITLE,page_icon="🏥",layout="wide",initial_sidebar_state="collapsed")
+st.set_page_config(page_title=APP_TITLE,page_icon="🏥",layout="wide",initial_sidebar_state="expanded")
 
 def secret(k):
     try:return st.secrets.get(k,os.getenv(k,""))
@@ -75,6 +75,59 @@ def mins(a,b):
     if a is None or b is None or b<a:return None
     return (b.hour*60+b.minute)-(a.hour*60+a.minute)
 
+def fetch_all_rows(client, table_name, order_field, page_size=1000):
+    """Lee todas las filas por páginas, evitando el límite predeterminado de la API."""
+    rows=[]
+    start=0
+    while True:
+        batch=(client.table(table_name).select('*').order(order_field,desc=True)
+               .range(start,start+page_size-1).execute().data or [])
+        rows.extend(batch)
+        if len(batch)<page_size:
+            break
+        start+=page_size
+    return rows
+
+def build_consolidated_xlsx(rows):
+    """Genera el Excel de 51 campos y una hoja separada de evidencias."""
+    df=pd.DataFrame(rows)
+    evidence_rows=[]
+    for rec in rows:
+        evidences=rec.get('evidencias_imagenes') or []
+        if isinstance(evidences,str):
+            try:
+                import json
+                evidences=json.loads(evidences)
+            except Exception:
+                evidences=[]
+        for item in evidences if isinstance(evidences,list) else []:
+            evidence_rows.append({
+                'id_registro':rec.get('id_registro'),
+                'fecha_actividad':rec.get('campo_01_fecha_actividad'),
+                'codigo_ips':rec.get('campo_02_codigo_interno_ips'),
+                'razon_social':rec.get('campo_07_razon_social'),
+                'nombre_ips_sede':rec.get('campo_08_nombre_ips_sede'),
+                'regional':rec.get('campo_05_regional'),
+                'zonal':rec.get('campo_06_zonal'),
+                'tipo_actividad':rec.get('campo_04_tipo_actividad'),
+                'usuario':rec.get('usuario_login'),
+                'nombre_archivo':item.get('nombre_archivo'),
+                'ruta_storage':item.get('ruta_storage'),
+                'tipo_mime':item.get('tipo_mime'),
+                'tamano_bytes':item.get('tamano_bytes')
+            })
+    main_df=df.drop(columns=['evidencias_imagenes'],errors='ignore')
+    output=io.BytesIO()
+    with pd.ExcelWriter(output,engine='openpyxl') as writer:
+        main_df.to_excel(writer,sheet_name='Consolidado 51 campos',index=False)
+        pd.DataFrame(evidence_rows,columns=[
+            'id_registro','fecha_actividad','codigo_ips','razon_social','nombre_ips_sede',
+            'regional','zonal','tipo_actividad','usuario','nombre_archivo','ruta_storage',
+            'tipo_mime','tamano_bytes'
+        ]).to_excel(writer,sheet_name='Evidencias',index=False)
+    output.seek(0)
+    return output.getvalue()
+
 # Visual identity copied from the RIAS reference app.
 import base64
 logo=APP_DIR/'nueva_eps_logo.png'
@@ -135,7 +188,20 @@ if st.session_state.role=='ADMIN':
             if not d.empty:
                 d['evidencias_imagenes']=d['payload'].apply(lambda p:len((p or {}).get('evidencias_imagenes',[])) if isinstance(p,dict) else 0)
                 st.dataframe(d.drop(columns=['payload'],errors='ignore'),use_container_width=True,hide_index=True)
-                st.download_button('Descargar consolidado CSV',d.drop(columns=['payload'],errors='ignore').to_csv(index=False).encode('utf-8-sig'),'consolidado_visitas_ips.csv','text/csv')
+                st.download_button('Descargar registros (CSV)',d.drop(columns=['payload'],errors='ignore').to_csv(index=False).encode('utf-8-sig'),'registros_visitas_ips.csv','text/csv')
+                try:
+                    consolidated_rows=fetch_all_rows(client,'vw_visitas_consolidado','fecha_hora_carga')
+                    if consolidated_rows:
+                        consolidated_xlsx=build_consolidated_xlsx(consolidated_rows)
+                        st.markdown('### Base consolidada de actividades')
+                        st.caption('Incluye los 51 campos del brief, identificación completa de la matriz (regional, zonal, IPS y servicio), tiempos calculados y referencias de evidencias. Los campos de la ruta no diligenciada quedan vacíos.')
+                        st.download_button('Descargar consolidado completo (Excel)',consolidated_xlsx,'consolidado_visitas_ips_51_campos.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',type='primary')
+                        st.dataframe(pd.DataFrame(consolidated_rows).drop(columns=['evidencias_imagenes'],errors='ignore').head(200),use_container_width=True,hide_index=True)
+                    else:
+                        st.info('La vista consolidada existe, pero todavía no hay actividades registradas.')
+                except Exception as view_error:
+                    st.warning('No se pudo consultar la vista consolidada. Ejecuta el SQL de actualización que acompaña esta versión.')
+                    st.code(f'{type(view_error).__name__}: {view_error}')
                 for rec in records:
                     imgs=(rec.get('payload') or {}).get('evidencias_imagenes',[])
                     if imgs:
@@ -210,7 +276,7 @@ if not st.session_state.get('submission_key'):
 
 st.caption(f"Usuario: {st.session_state.display_name}")
 if st.button('Cerrar sesión',key='logout_user'):logout()
-st.markdown('## Nuevo registro')
+st.markdown('## Registro de seguimiento a IPS')
 st.write('Complete la identificación y seleccione el tipo de actividad para desplegar la ruta correspondiente.')
 
 # BLOQUE A: se conserva deliberadamente igual al archivo original.
@@ -326,6 +392,65 @@ with st.container():
             'cita_no_programada':appointments,
             '51_observaciones_hallazgos_evidencias':obs_visita.strip()
         }
+
+    # Progreso lateral: cuenta campos visibles con respuesta, sin cambiar el contenido del formulario.
+    progress_items=[
+        (1,'Fecha de actividad',fecha is not None),
+        (2,'Código interno IPS',bool(codigo_ips.strip() and ips)),
+        (3,'Tipo de IPS',bool(ips and ips.get('tipo_ips'))),
+        (4,'Tipo de actividad',bool(actividad)),
+        (5,'Regional',bool(ips and ips.get('regional'))),
+        (6,'Zonal',bool(ips and ips.get('zonal'))),
+        (7,'Razón social',bool(ips and ips.get('razon_social'))),
+        (8,'Nombre IPS / sede',bool(ips and ips.get('nombre_sede'))),
+        (9,'Servicio evaluado',servicio!='Seleccione...'),
+        (10,'Usuario diligenciante',bool(st.session_state.get('username'))),
+    ]
+    if actividad=='Cliente Oculto':
+        progress_items += [
+            (11,'Número de intentos',intentos>=1),
+            (12,'Nombre del asesor',bool(asesor.strip())),
+            (13,'Oportunidad en días hábiles',oportunidad is not None),
+            (14,'Observaciones Cliente Oculto',bool(observaciones.strip())),
+            (15,'Notificación a IPS',notificacion in ('SI','NO APLICA')),
+        ]
+        ruta_label='Cliente Oculto'
+    else:
+        for n in range(1,max_tiempos+1):
+            base_num=16+(n-1)*3
+            vals=wait_values[n]
+            progress_items.extend([
+                (base_num,f'Llegada afiliado {n}',bool(vals['hora_llegada'])),
+                (base_num+1,f'Atención afiliado {n}',bool(vals['hora_atencion'])),
+                (base_num+2,f'Espera calculada afiliado {n}',vals['espera_minutos'] is not None),
+            ])
+        for n in range(1,max_tiempos+1):
+            base_num=31+(n-1)*3
+            vals=consult_values[n]
+            progress_items.extend([
+                (base_num,f'Inicio consulta afiliado {n}',bool(vals['hora_inicio'])),
+                (base_num+1,f'Fin consulta afiliado {n}',bool(vals['hora_fin'])),
+                (base_num+2,f'Duración calculada afiliado {n}',vals['consulta_minutos'] is not None),
+            ])
+        for ap in appointments:
+            progress_items.append((ap['campo'],f'Cita no programada afiliado {ap["afiliado"]}',ap['actuacion']!='Seleccione...'))
+        progress_items.append((51,'Observaciones y hallazgos',bool(obs_visita.strip())))
+        ruta_label='Visita'
+
+    completed_count=sum(1 for _,_,is_done in progress_items if is_done)
+    total_count=len(progress_items)
+    pending=[item for item in progress_items if not item[2]]
+    with st.sidebar:
+        st.markdown('### Progreso del diligenciamiento')
+        st.caption(f'Ruta activa: **{ruta_label}**')
+        st.progress(completed_count/total_count if total_count else 0)
+        st.metric('Campos con respuesta',f'{completed_count} de {total_count}')
+        st.caption(f'Campos sin respuesta: {len(pending)}')
+        if pending:
+            st.info(f'Primer campo sin respuesta: **{pending[0][0]}. {pending[0][1]}**')
+        else:
+            st.success('Todos los campos visibles tienen respuesta.')
+        st.caption('El indicador cuenta respuestas visibles; algunos campos pueden quedar vacíos cuando no aplican a la actividad.')
 
     submit=st.button('Guardar registro',type='primary',use_container_width=True)
 
