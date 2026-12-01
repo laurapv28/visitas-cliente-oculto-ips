@@ -189,6 +189,44 @@ if st.session_state.role=='ADMIN':
                 d['evidencias_imagenes']=d['payload'].apply(lambda p:len((p or {}).get('evidencias_imagenes',[])) if isinstance(p,dict) else 0)
                 st.dataframe(d.drop(columns=['payload'],errors='ignore'),use_container_width=True,hide_index=True)
                 st.download_button('Descargar registros (CSV)',d.drop(columns=['payload'],errors='ignore').to_csv(index=False).encode('utf-8-sig'),'registros_visitas_ips.csv','text/csv')
+
+                # Administración de registros: eliminar actividad y sus evidencias.
+                st.markdown('### Administración de registros')
+                record_options = {
+                    f"{rec.get('id')} · {rec.get('fecha_actividad')} · {rec.get('codigo_ips')} · {rec.get('tipo_actividad')}": rec
+                    for rec in records if rec.get('id') is not None
+                }
+                if record_options:
+                    selected_label = st.selectbox(
+                        'Selecciona el registro que deseas eliminar',
+                        list(record_options.keys()),
+                        key='admin_record_to_delete'
+                    )
+                    confirm_delete = st.checkbox(
+                        'Confirmo que deseo eliminar definitivamente este registro y sus evidencias asociadas.',
+                        key='confirm_admin_record_delete'
+                    )
+                    if st.button('Eliminar registro seleccionado',type='secondary',disabled=not confirm_delete):
+                        selected_record = record_options[selected_label]
+                        selected_payload = selected_record.get('payload') or {}
+                        evidence_items = selected_payload.get('evidencias_imagenes',[]) if isinstance(selected_payload,dict) else []
+                        storage_paths = [
+                            item.get('ruta_storage') for item in evidence_items
+                            if isinstance(item,dict) and item.get('ruta_storage')
+                        ]
+                        try:
+                            # No se borra la fila si primero no se pueden retirar sus archivos.
+                            if storage_paths:
+                                client.storage.from_(BUCKET).remove(storage_paths)
+                            client.table('visitas_registros').delete().eq('id',selected_record['id']).execute()
+                            st.success('Registro y evidencias asociadas eliminados correctamente.')
+                            st.rerun()
+                        except Exception as delete_error:
+                            st.error('No fue posible completar la eliminación. El registro se conserva.')
+                            st.code(f'{type(delete_error).__name__}: {delete_error}')
+                else:
+                    st.info('No hay registros disponibles para eliminar.')
+
                 try:
                     consolidated_rows=fetch_all_rows(client,'vw_visitas_consolidado','fecha_hora_carga')
                     if consolidated_rows:
@@ -211,12 +249,15 @@ if st.session_state.role=='ADMIN':
                                 try:
                                     signed=client.storage.from_(BUCKET).create_signed_url(item['ruta_storage'],3600)
                                     signed_url=signed.get('signedURL') or signed.get('signedUrl')
+                                    st.caption(f"Archivo en Storage: {item.get('ruta_storage','ruta no disponible')}")
                                     if signed_url: st.link_button(f"Ver {item.get('nombre_archivo','imagen')}",signed_url)
                                     else: st.caption(item.get('nombre_archivo','Imagen')+' (no se pudo generar enlace temporal)')
                                 except Exception as e:
                                     st.warning(f"No se pudo abrir {item.get('nombre_archivo','la imagen')}: {e}")
             else:st.info('Aún no hay registros.')
-        except Exception:st.error('No fue posible consultar los registros. Ejecuta el SQL de instalación.')
+        except Exception as records_error:
+            st.error('No fue posible consultar los registros. Revisa la tabla, la vista y los permisos de Supabase.')
+            st.code(f'{type(records_error).__name__}: {records_error}')
     with t2:
         st.markdown('### Crear o actualizar usuarios')
         st.caption('Las contraseñas se almacenan con PBKDF2-HMAC-SHA256; nunca quedan guardadas en texto plano.')
@@ -228,8 +269,16 @@ if st.session_state.role=='ADMIN':
             elif p1!=p2:st.error('Las contraseñas no coinciden.')
             else:
                 salt,digest,it=pw_hash(p1)
-                try:client.table('visitas_users').upsert({'username':uname.strip(),'display_name':display.strip(),'salt':salt,'password_hash':digest,'iterations':it,'active':active},on_conflict='username').execute();st.success('Usuario guardado.')
-                except Exception:st.error('No fue posible guardar el usuario.')
+                try:
+                    client.table('visitas_users').upsert(
+                        {'username':uname.strip(),'display_name':display.strip(),'salt':salt,
+                         'password_hash':digest,'iterations':it,'active':active},
+                        on_conflict='username'
+                    ).execute()
+                    st.success('Usuario guardado correctamente.')
+                except Exception as user_error:
+                    st.error('No fue posible guardar el usuario. Supabase devolvió este detalle:')
+                    st.code(f'{type(user_error).__name__}: {user_error}')
         try:
             users=client.table('visitas_users').select('username,display_name,active,created_at').order('created_at',desc=True).execute().data or []
             if users:st.dataframe(pd.DataFrame(users),use_container_width=True,hide_index=True)
@@ -289,12 +338,15 @@ if codigo_ips.strip():
     if ips:
         st.success('IPS encontrada en la matriz institucional.')
         x1,x2,x3=st.columns(3)
-        x1.text_input('Razón social',ips['razon_social'],disabled=True)
-        x2.text_input('Nombre de IPS / sede',ips['nombre_sede'],disabled=True)
-        x3.text_input('Tipo de IPS',ips['tipo_ips'],disabled=True)
+        # Keys tied to the current IPS code prevent stale disabled-widget values
+        # from a previously entered IPS from remaining on screen.
+        ips_key = ips['codigo_ips']
+        x1.text_input('Razón social',ips['razon_social'],disabled=True,key=f'ips_razon_{ips_key}')
+        x2.text_input('Nombre de IPS / sede',ips['nombre_sede'],disabled=True,key=f'ips_sede_{ips_key}')
+        x3.text_input('Tipo de IPS',ips['tipo_ips'],disabled=True,key=f'ips_tipo_{ips_key}')
         x4,x5=st.columns(2)
-        x4.text_input('Regional',ips['regional'],disabled=True)
-        x5.text_input('Zonal',ips['zonal'],disabled=True)
+        x4.text_input('Regional',ips['regional'],disabled=True,key=f'ips_regional_{ips_key}')
+        x5.text_input('Zonal',ips['zonal'],disabled=True,key=f'ips_zonal_{ips_key}')
         st.caption(' · '.join(v for v in [ips['municipio'],ips['departamento'],ips['direccion']] if v))
     else:
         st.warning('Código no encontrado en la matriz de IPS activas. Verifique o contacte al administrador.')
@@ -372,7 +424,7 @@ with st.container():
 
         obs_visita=st.text_area('51. Observaciones, hallazgos y evidencias del bloque de Oportunidad de atención y acceso')
         st.markdown('**Adjuntar imágenes de evidencia**')
-        st.caption('Puedes cargar varias fotografías en JPG, JPEG, PNG o WEBP. Máximo 10 MB por imagen. Las evidencias quedarán asociadas al registro y almacenadas de forma privada.')
+        st.caption('Puedes cargar varias fotografías en JPG, JPEG, PNG o WEBP. Máximo 10 MB por imagen. Las evidencias se almacenan en el bucket privado visitas-ips y quedan asociadas al registro. Solo usuarios autorizados pueden consultarlas desde la plataforma.')
         evidencias_subidas=st.file_uploader(
             'Selecciona fotografías o imágenes de soporte',
             type=['jpg','jpeg','png','webp'],
